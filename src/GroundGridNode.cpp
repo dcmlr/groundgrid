@@ -36,7 +36,6 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <pcl/point_types.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include <tf2_ros/transform_broadcaster.h>
-#include <velodyne_pointcloud/point_types.h>
 #include <pcl/io/pcd_io.h> // point cloud reading/writing
 #include <pcl_conversions/pcl_conversions.h> // convert from/to ros
 
@@ -76,22 +75,6 @@ OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 namespace groundgrid{
 
-enum DATASET {
-    KITTI,
-    KITTI_360,
-    MULRAN,
-    HELIPR,
-    PCD
-};
-enum LiDAR {
-    VELODYNE_32,
-    VELODYNE_64,
-    VELODYNE_128,
-    AEVA,
-    AVIA,
-    OUSTER_64,
-    OUSTER_128
-};
 /**
  **
  **
@@ -99,7 +82,7 @@ enum LiDAR {
  */
 class GroundGridNode : public rclcpp::Node {
    public:
-    typedef velodyne_pointcloud::PointXYZIR PCLPoint;
+       typedef pcl::PointXYZI PCLPoint;
 
     /** Constructor.
      */
@@ -112,33 +95,6 @@ class GroundGridNode : public rclcpp::Node {
         filtered_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>("/groundgrid/filtered_cloud", rclcpp::ServicesQoS());
 
         groundgrid_ = std::make_shared<GroundGrid>(get_clock());
-
-        // retrieve dataset parameters for evaluation
-        auto param_dataset_name = rcl_interfaces::msg::ParameterDescriptor{};
-        param_dataset_name.description = "Name of the dataset (MulRan, KITTI, ...)";
-        dataset_name = declare_parameter<std::string>("groundgrid/dataset_name", "kitti", param_dataset_name);
-        // convert to lower case
-        std::transform(dataset_name.begin(), dataset_name.end(), dataset_name.begin(), [](unsigned char c){return std::tolower(c);});
-        auto param_dataset_path = rcl_interfaces::msg::ParameterDescriptor{};
-        param_dataset_path.description = "Path to the dataset";
-        dataset_path = declare_parameter<std::string>("groundgrid/dataset_path", "", param_dataset_path);
-        auto param_seq = rcl_interfaces::msg::ParameterDescriptor{};
-        param_seq.description = "Selected sequence of the dataset";
-        sequence = declare_parameter<std::string>("groundgrid/sequence", "00", param_seq);
-        if(sequence.length() < 2)
-            sequence.insert(sequence.begin(), '0');
-        auto param_sensor = rcl_interfaces::msg::ParameterDescriptor{};
-        param_sensor.description = "Selected sensor of the dataset";
-        sensor = declare_parameter<std::string>("groundgrid/sensor", "velodyne", param_seq);
-        auto param_poses = rcl_interfaces::msg::ParameterDescriptor{};
-        param_poses.description = "Odometry poses file";
-        poses_path = declare_parameter<std::string>("groundgrid/poses_file", "poses.txt", param_poses);
-        auto param_poses_delim = rcl_interfaces::msg::ParameterDescriptor{};
-        param_poses_delim.description = "Odometry poses file delimiter character";
-        poses_delimiter = declare_parameter<std::string>("groundgrid/poses_delimiter", " ", param_poses_delim);
-        auto param_frame_cap = rcl_interfaces::msg::ParameterDescriptor{};
-        param_frame_cap.description = "Cap the processing frame rate to the specified frequency (0 = unlimited)";
-        frame_rate_cap_ = declare_parameter<double>("groundgrid/frame_rate_cap", 0, param_frame_cap);
 
         // GroundGrid parameter handling
         GroundGrid_Config config_gg;
@@ -204,7 +160,6 @@ class GroundGridNode : public rclcpp::Node {
 
         // odometry in
         pos_sub_ = create_subscription<nav_msgs::msg::Odometry>("/groundgrid/odometry_in", rclcpp::SensorDataQoS(), std::bind(&groundgrid::GroundGridNode::odom_callback, this, std::placeholders::_1));
-        sync_sub_ = create_subscription<std_msgs::msg::Empty>("/groundgrid/next_cloud", rclcpp::ServicesQoS(), std::bind(&groundgrid::GroundGridNode::next_cloud_trigger, this, std::placeholders::_1));
         
         // input point cloud
         points_sub_ = create_subscription<sensor_msgs::msg::PointCloud2>("/pointcloud", rclcpp::SystemDefaultsQoS(), std::bind(&groundgrid::GroundGridNode::points_callback, this, std::placeholders::_1));
@@ -234,69 +189,65 @@ class GroundGridNode : public rclcpp::Node {
         auto end = std::chrono::steady_clock::now();
         RCLCPP_DEBUG_STREAM(get_logger(), "grid map update took " << std::chrono::duration_cast<std::chrono::milliseconds>(end-start).count() << "ms");
     }
-
-    virtual void next_cloud_trigger(const std_msgs::msg::Empty::ConstSharedPtr& msg){
-        ++current_cloud;
-    }
     
     void setTransform(const geometry_msgs::msg::TransformStamped& transform_in){
         if(!tf_buffer_.setTransform(transform_in, "user"))
             RCLCPP_ERROR(get_logger(), "Failed to set transform!");
     }
 
-    void setLiDAR(const LiDAR& lidar){
-        if(lidar == VELODYNE_64){ //KITTI
-            RCLCPP_INFO(get_logger(), "Using KITTI parameters");
-            variance_factor_ = 0.35f;
-            normals_factor_ = 0.09f;
-            intensity_factor_ = 0.375f;
-            intensity_shift_ = 0.075f;
-        }
-        else if(lidar == OUSTER_64){ //MulRan
-            RCLCPP_INFO(get_logger(), "Using MulRan parameters");
-            variance_factor_ = 0.35f;
-            normals_factor_ = 0.1f;
-            intensity_factor_ = 1.0f;
-            intensity_shift_ = 0.075f;
-        }
-        else if(lidar == OUSTER_128){ // HeLIPR Ouster 128
-            RCLCPP_INFO(get_logger(), "Using HeLIPR Ouster parameters");
-            variance_factor_ = 0.35f;
-            normals_factor_ = 0.1f;
-            intensity_factor_ = 200.0f;
-            intensity_shift_ = 0.0f;
-        }
-        else if(lidar == AVIA){ // HeLIPR Avia
-            RCLCPP_INFO(get_logger(), "Using HeLIPR Avia parameters");
-            variance_factor_ = 0.35f;
-            normals_factor_ = 0.09f;
-            intensity_factor_ = 50.0f;
-            intensity_shift_ = 0.0f;
-        }
-        else if(lidar == AEVA){ // HeLIPR Aeva
-            RCLCPP_INFO(get_logger(), "Using HeLIPR Aeva parameters");
-            variance_factor_ = 0.35f;
-            normals_factor_ = 0.1f;
-            intensity_factor_ = 1.0f;
-            intensity_shift_ = 0.0f;
-        }
-        else if(lidar == VELODYNE_32){ // HeLIPR Velo16
-            RCLCPP_INFO(get_logger(), "Using HeLIPR Aeva parameters");
-            variance_factor_ = 0.35f;
-            normals_factor_ = 0.1f;
-            intensity_factor_ = 64.0f;
-            intensity_shift_ = 0.0f;
-        }
-        else if(lidar == VELODYNE_128){ // Velodyne Alpha Prime 128
-            RCLCPP_INFO(get_logger(), "Using Velodyne Alpha Prime parameters");
-            variance_factor_ = 0.35f;
-            normals_factor_ = 0.1f;
-            intensity_factor_ = 50.0f;
-            intensity_shift_ = 0.0f;
-        }
-        else
-            RCLCPP_ERROR(get_logger(), "No parameter set for LiDAR found!");
-    }
+    // void setLiDAR(const LiDAR& lidar){
+    //     if(lidar == VELODYNE_64){ //KITTI
+    //         RCLCPP_INFO(get_logger(), "Using KITTI parameters");
+    //         variance_factor_ = 0.35f;
+    //         normals_factor_ = 0.09f;
+    //         intensity_factor_ = 0.375f;
+    //         intensity_shift_ = 0.075f;
+    //     }
+    //     else if(lidar == OUSTER_64){ //MulRan
+    //         RCLCPP_INFO(get_logger(), "Using MulRan parameters");
+    //         variance_factor_ = 0.35f;
+    //         normals_factor_ = 0.1f;
+    //         intensity_factor_ = 1.0f;
+    //         intensity_shift_ = 0.075f;
+    //     }
+    //     else if(lidar == OUSTER_128){ // HeLIPR Ouster 128
+    //         RCLCPP_INFO(get_logger(), "Using HeLIPR Ouster parameters");
+    //         variance_factor_ = 0.35f;
+    //         normals_factor_ = 0.1f;
+    //         intensity_factor_ = 200.0f;
+    //         intensity_shift_ = 0.0f;
+    //     }
+    //     else if(lidar == AVIA){ // HeLIPR Avia
+    //         RCLCPP_INFO(get_logger(), "Using HeLIPR Avia parameters");
+    //         variance_factor_ = 0.35f;
+    //         normals_factor_ = 0.09f;
+    //         intensity_factor_ = 50.0f;
+    //         intensity_shift_ = 0.0f;
+    //     }
+    //     else if(lidar == AEVA){ // HeLIPR Aeva
+    //         RCLCPP_INFO(get_logger(), "Using HeLIPR Aeva parameters");
+    //         variance_factor_ = 0.35f;
+    //         normals_factor_ = 0.1f;
+    //         intensity_factor_ = 1.0f;
+    //         intensity_shift_ = 0.0f;
+    //     }
+    //     else if(lidar == VELODYNE_32){ // HeLIPR Velo16
+    //         RCLCPP_INFO(get_logger(), "Using HeLIPR Aeva parameters");
+    //         variance_factor_ = 0.35f;
+    //         normals_factor_ = 0.1f;
+    //         intensity_factor_ = 64.0f;
+    //         intensity_shift_ = 0.0f;
+    //     }
+    //     else if(lidar == VELODYNE_128){ // Velodyne Alpha Prime 128
+    //         RCLCPP_INFO(get_logger(), "Using Velodyne Alpha Prime parameters");
+    //         variance_factor_ = 0.35f;
+    //         normals_factor_ = 0.1f;
+    //         intensity_factor_ = 50.0f;
+    //         intensity_shift_ = 0.0f;
+    //     }
+    //     else
+    //         RCLCPP_ERROR(get_logger(), "No parameter set for LiDAR found!");
+    // }
 
     bool getTransform(const std::string& source_frame_id, const std::string& target_frame_id,  
                       geometry_msgs::msg::TransformStamped& transform_out, const tf2::TimePoint& stamp = tf2::TimePointZero){
@@ -427,27 +378,6 @@ class GroundGridNode : public rclcpp::Node {
     // transform broadcaster
     std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
     
-    // next cloud to process, used for evalutation
-    long current_cloud = -1;
-
-    // name of the dataset
-    std::string dataset_name;
-    // path to the dataset
-    std::string dataset_path;
-    // path to the odometry poses file
-    std::string poses_path;
-    // delimiter of the pose file
-    std::string poses_delimiter;
-    // sequence number
-    std::string sequence;
-    // LiDAR sensor
-    std::string sensor;
-    // frame rate cap
-    float frame_rate_cap_ = 0.0f;
-    // evaluation mode: groundgrid will wait for the evaluation script
-    bool eval_ = false;
-
-    
    protected:
     void publish_grid_map_layer(const image_transport::Publisher& pub, const std::string& layer_name, const int seq = 0, const rclcpp::Time& stamp = rclcpp::Clock(RCL_ROS_TIME).now()){
         cv::Mat img, normalized_img, color_img, mask;
@@ -466,8 +396,6 @@ class GroundGridNode : public rclcpp::Node {
     /// subscriber
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr points_sub_;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr pos_sub_;
-    // Only used to synchronize the evaluation node with this one
-    rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr sync_sub_;
 
     /// publisher
     rclcpp::Publisher<grid_map_msgs::msg::GridMap>::SharedPtr grid_map_pub_;
@@ -495,552 +423,10 @@ class GroundGridNode : public rclcpp::Node {
 };
 }
 
-// includes for dataset file handling
-#include <Eigen/Core>
-#include <fstream>
-#include <filesystem>
-#include <vector>
-#include <iomanip>
-#include <cstdint>
-#include <regex>
-
-std::vector<uint32_t> readLabels(const std::string& filename) {
-    // Construct full file path
-    std::filesystem::path labelPath = std::filesystem::path(filename);
-    
-    // Open the file
-    std::ifstream file(labelPath, std::ios::binary);
-    if (!file) {
-        throw std::runtime_error("Could not open label file: " + labelPath.string());
-    }
-    
-    // Get file size
-    file.seekg(0, std::ios::end);
-    std::streampos fileSize = file.tellg();
-    file.seekg(0, std::ios::beg);
-    
-    // Read the entire file
-    std::vector<uint32_t> labels(fileSize / sizeof(uint32_t));
-    file.read(reinterpret_cast<char*>(labels.data()), fileSize);
-    
-    // Extract semantic labels (lower 16 bits)
-    for (auto& label : labels) {
-        label &= 0xFFFF;
-    }
-    
-    return labels;
-}
-
-
-// adapted from: https://github.com/yanii/kitti-pcl/blob/master/src/kitti2pcd.cpp
-sensor_msgs::msg::PointCloud2::SharedPtr readNextCloud(const groundgrid::DATASET dataset, const std::string& path,
-                                                       const groundgrid::LiDAR lidar =
-                                                       groundgrid::LiDAR::VELODYNE_64,
-                                                       const size_t rings = 64){
-    using namespace groundgrid;
-    auto start = std::chrono::steady_clock::now();
-    sensor_msgs::msg::PointCloud2::SharedPtr cloud(new sensor_msgs::msg::PointCloud2);
-    sensor_msgs::msg::PointField x, y, z, intensity, ring;
-    x.name = "x";
-    x.offset = 0;
-    x.datatype=sensor_msgs::msg::PointField::FLOAT32;
-    x.count = 1;
-    cloud->fields.push_back(x);
-    y.name = "y";
-    y.offset = 4;
-    y.datatype=sensor_msgs::msg::PointField::FLOAT32;
-    y.count = 1;
-    cloud->fields.push_back(y);
-    z.name = "z";
-    z.offset = 8;
-    z.datatype=sensor_msgs::msg::PointField::FLOAT32;
-    z.count = 1;
-    cloud->fields.push_back(z);
-    intensity.name = "intensity";
-    intensity.offset = 12;
-    intensity.datatype=sensor_msgs::msg::PointField::FLOAT32;
-    intensity.count = 1;
-    cloud->fields.push_back(intensity);
-    ring.name = "ring";
-    ring.offset = 16;
-    ring.datatype=sensor_msgs::msg::PointField::UINT16;
-    ring.count = 1;
-    cloud->fields.push_back(ring);
-    cloud->point_step = 18;
-    cloud->height = 1; // unorganized
-
-    std::vector<uint32_t> labels;
-
-    if(dataset == KITTI){
-        std::string label_path = path;
-        label_path = std::regex_replace(label_path, std::regex("velodyne"), "labels");
-        label_path = std::regex_replace(label_path, std::regex("bin"), "label");
-        labels = readLabels(label_path);
-    }
-    
-    // use pcd
-    if(dataset == PCD){
-        pcl::PointCloud<velodyne_pointcloud::PointXYZIR> pcl_cloud;
-        if (pcl::io::loadPCDFile<velodyne_pointcloud::PointXYZIR>(path, pcl_cloud) == -1) {
-            std::cerr << "Could not read file: " << path << std::endl;
-        		return cloud;
-        }
-        pcl::toROSMsg(pcl_cloud, *cloud);
-        return cloud;
-    }
-
-    std::fstream input(path, std::ios::in | std::ios::binary);
-    if(!input.good()){
-        std::cerr << "Could not read file: " << path << std::endl;
-    		return cloud;
-    }
-
-
-    while(input.good() && !input.eof()){
-    		std::vector<char> point(cloud->point_step);
-    		input.read((char *) point.data(), 3*sizeof(float)); // Coords 
-    		if(lidar != AVIA)
-        		input.read((char *) point.data()+intensity.offset, sizeof(float)); //reflectivity/intensity
-        if(lidar == AEVA){
-     		    input.ignore(sizeof(float) + sizeof(int32_t)); // skip 12 bytes ( velocity, time_ns)
-         		input.read((char *) point.data()+ring.offset, sizeof(uint8_t)); //TODO ring is uint16
-
-            if(std::atol(path.substr(path.length()-23, path.length()-4).c_str()) > 1691936557946849179) // this field is missing before this timestamp
-         		    input.ignore(sizeof(float)); // skip 12 bytes (reflectivity, velocity, time_ns)
-            		float* intensity_val = reinterpret_cast<float*>(point.data() + intensity.offset); // reflectivity to intensity
-            		*intensity_val /= 75.0f;
-     		}
-        else if(lidar == AVIA){
-     		    uint8_t intensity_byte;
-        		input.read((char *) &intensity_byte, sizeof(uint8_t)); //intensity
-        		float* intensity_val = reinterpret_cast<float*>(point.data() + intensity.offset);
-        		*intensity_val = intensity_byte;
-     		    input.ignore(sizeof(uint8_t)); // skip 1 byte (tag)
-         		input.read((char *) point.data()+ring.offset, sizeof(uint8_t)); //TODO ring is uint16
-         		input.ignore(sizeof(uint32_t)); // skip 4 bytes (offset_time)
-     		}
-    		if(dataset == MULRAN){
-        		// Normalize MulRan intensity values
-        		float* intensity_val = reinterpret_cast<float*>(point.data() + intensity.offset);
-        		*intensity_val *= (std::abs(*reinterpret_cast<const float*>(point.data())) +
-        		                  std::abs(*reinterpret_cast<const float*>(point.data() + y.offset)) +
-        		                  std::abs(*reinterpret_cast<const float*>(point.data() + z.offset)))/5000.0f;
-    	  }
-        if(dataset != HELIPR){
-            // add reconstructed ring field for compatibility
-            *reinterpret_cast<unsigned short*>(point.data() + ring.offset) = (rings-1) - cloud->width % rings;
-        }
-        else if(lidar == OUSTER_128){
-    		    input.ignore(sizeof(uint32_t) + sizeof(uint16_t)); // skip 6 bytes (time, reflectivity)
-        		input.read((char *) point.data()+ring.offset, sizeof(uint16_t));
-    		    input.ignore(sizeof(uint16_t)); // skip 2 bytes (ambient)
-    		}
-        else if(lidar == VELODYNE_32){
-        		input.read((char *) point.data()+ring.offset, sizeof(uint16_t));
-            input.ignore(sizeof(float)); // skip time
-        }
-    		// replace ring field with labels
-        if(dataset == KITTI)
-            *reinterpret_cast<unsigned short*>(point.data() + ring.offset) = labels[cloud->width];
-    		cloud->data.insert(cloud->data.end(), point.begin(), point.end());
-    		cloud->width++;
-    }
-    input.close();
-    auto end = std::chrono::steady_clock::now();
-    std::chrono::duration<double> elapsed_seconds = end-start;
-    const int milliseconds = elapsed_seconds.count() * 1000;
-    return cloud;
-}
-
-// adapted from: https://gist.github.com/LimHyungTae/2211175148867d003f1bc4d8cb483d50
-void processPoses(const groundgrid::DATASET dataset, const std::string& poses_filename, const char poses_delimiter,
-                  std::vector<geometry_msgs::msg::Pose>& poses_out){
-    using namespace groundgrid;
-    std::ifstream poses_file;
-    poses_file.open(poses_filename);
-    Eigen::Matrix4d calibration_matrix = Eigen::Matrix4d::Identity();
-    if(dataset == KITTI)
-        calibration_matrix << 0.00042768, -0.99996725, -0.00808449, -0.0119846,
-                            -0.00721063, 0.0080812, -0.99994132, -0.05403985,
-                            0.99997386, 0.00048595, -0.00720693, -0.29219686,
-                            0, 0, 0, 1;
-
-    Eigen::Matrix4d calibration_matrix_inv = calibration_matrix.inverse();
-    geometry_msgs::msg::Pose lastPose;
-    size_t last_frame_id = 0;
-    for(std::string line; std::getline(poses_file, line); ){
-        std::vector<double> pose;
-        std::string field;
-        std::stringstream ss(line);
-        size_t frame_id = 0;
-        if(dataset == KITTI_360){
-            // first column is frame number
-            std::getline(ss, field, poses_delimiter);
-            frame_id = std::atol(field.c_str());
-            // KITTI-360 skips poses for standing parts, we add the same pose again to make up for this 
-            for(size_t i=1; i<frame_id-last_frame_id; ++i)
-                poses_out.push_back(poses_out.back());
-            last_frame_id = frame_id;
-        }
-        while(std::getline(ss, field, poses_delimiter)){
-            pose.push_back(std::stod(field));
-        }
-
-        geometry_msgs::msg::Pose pose_msg;
-        // Assume that the pose matrix is stored in the last 12 fields.
-        // If there are more fields <number of fields>-12 will be skipped
-        int offset = pose.size() - 12;
-        // 8 fields, assume TUM format
-        if(pose.size() == 8){
-            pose_msg.position.x = pose[1];
-            pose_msg.position.y = pose[2];
-            pose_msg.position.z = pose[3];
-            pose_msg.orientation.x = pose[4];
-            pose_msg.orientation.y = pose[5];
-            pose_msg.orientation.z = pose[6];
-            pose_msg.orientation.w = pose[7];
-        }
-        else if(offset < 0){
-            std::cerr << "Pose file invalid: Expected 12 fields, got " << pose.size() <<
-                        "! Is the delimiter correct? Delimiter used: \"" << poses_delimiter << "\"" << std::endl;
-            return;
-        }
-        else{ // KITTI format
-            tf2::Matrix3x3 rot_matrix;
-            Eigen::Matrix4d pose_matrix = Eigen::Matrix4d::Identity();
-            for (int idx = 0; idx < 12; ++idx){
-                int i = idx / 4;
-                int j = idx % 4;
-                pose_matrix(i, j) = pose[idx + offset];
-            }
-            // apply calibration matrix only to kitti dataset
-            if(dataset == KITTI){
-                pose_matrix *= calibration_matrix;
-                pose_matrix = calibration_matrix_inv * pose_matrix;
-            } 
-            for (int idx = 0; idx < 12; ++idx){
-                int i = idx / 4;
-                int j = idx % 4;
-                if(j < 3)
-                    rot_matrix[i][j] = pose_matrix(i, j);
-                else if(i == 0)
-                    pose_msg.position.x = pose_matrix(i, j);
-                else if(i == 1)
-                    pose_msg.position.y = pose_matrix(i, j);
-                else if(i == 2)
-                    pose_msg.position.z = pose_matrix(i, j);
-            }
-
-            double roll = 0, pitch = 0, yaw = 0;
-            rot_matrix.getRPY(roll, pitch, yaw);
-            tf2::Quaternion quat;
-            quat.setRPY(roll, pitch, yaw);
-            pose_msg.orientation = tf2::toMsg(quat);
-        }
-
-        // for KITTI360 we have to fill the poses until the first frame
-        if(dataset == KITTI_360 && poses_out.empty())
-            for(int i=0; i<frame_id; ++i)
-                poses_out.push_back(pose_msg);
-        poses_out.push_back(pose_msg);
-    }
-}
-
-void processMulRanStamps(const std::string& stamp_filename, const char poses_delimiter, std::vector<std::string>& stamps_out){
-    std::ifstream stamp_file;
-    stamp_file.open(stamp_filename);
-    for(std::string line; std::getline(stamp_file, line); ){
-        std::stringstream ss(line);
-        std::string stamp;
-        std::getline(ss, stamp, poses_delimiter);
-        stamps_out.push_back(stamp);
-    }
-}
-
-std::string str_tolower(std::string s)
-{
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c){ return std::tolower(c); });
-    return s;
-}
-
-void processHeliprStamps(const std::string& stamp_filename, const char poses_delimiter, const std::string& sensor_name,
-                         std::vector<std::string>& stamps_out){
-    std::ifstream stamp_file;
-    stamp_file.open(stamp_filename);
-    std::string sensor_name_adjusted = str_tolower(sensor_name);
-
-    // The Avia sensor is named "livox_avia" in the stamp.csv file
-    if(sensor_name == "Avia")
-        sensor_name_adjusted = "livox_avia";
-
-    for(std::string line; std::getline(stamp_file, line); ){
-        std::stringstream ss(line);
-        std::string stamp, sensor;
-        std::getline(ss, stamp, poses_delimiter);
-        std::getline(ss, sensor, poses_delimiter);
-        if(sensor == sensor_name_adjusted)
-            stamps_out.push_back(stamp);
-    }
-}
-
-std::vector<geometry_msgs::msg::Pose> matchCloudPoses(const std::vector<std::string>& ouster_stamps, const std::vector<std::string>& poses_stamps,
-                            const std::vector<geometry_msgs::msg::Pose>& poses){
-    std::vector<geometry_msgs::msg::Pose> result;
-    size_t last_stamp = 0; // start at 0
-    size_t pose_idx = 0;
-    for(const auto& stamp : ouster_stamps){
-        size_t stamp_long = std::stol(stamp);
-        size_t diff_to_last = stamp_long - last_stamp;
-        while(pose_idx < poses_stamps.size()-1 && stamp_long > std::stol(poses_stamps[pose_idx]))
-            ++pose_idx;
-        size_t diff_to_next = std::stol(poses_stamps[pose_idx]) - stamp_long;
-
-        if(diff_to_next < diff_to_last){
-            result.push_back(poses[pose_idx]);
-            last_stamp = std::stol(poses_stamps[pose_idx]);
-        }
-        else{
-            result.push_back(result.back());
-        }
-    }
-    return result;
-}
-
-
 int main(int argc, char * argv[])
 {
-  rclcpp::init(argc, argv);
-  auto executor = std::make_shared<rclcpp::experimental::executors::EventsExecutor>();
-  auto node = std::make_shared<groundgrid::GroundGridNode>();
-  executor->add_node(node);
-  using namespace groundgrid;
-  LiDAR lidar = VELODYNE_64;
-
-  // live mode, just run as ros2 node without playing a dataset
-  // base_link -> odom transform has to be available
-  if(node->dataset_name == "live"){
-      std::cout << "Using ros node live mode" << std::endl;
-      if(node->sensor == "Aeva")
-          lidar = AEVA;
-      else if(node->sensor == "Avia")
-          lidar = AVIA;
-      else if(node->sensor == "Ouster64")
-          lidar = OUSTER_64;
-      else if(node->sensor == "Ouster")
-          lidar = OUSTER_128;
-      else if(node->sensor == "Velodyne")
-          lidar = VELODYNE_64;
-      else{
-          std::cerr << "Could not determine lidar model " << node->sensor<< " -> defaulting to Ouster 128!" << std::endl;
-          lidar = OUSTER_128;
-      }
-      node->setLiDAR(lidar);
-      executor->spin();
-      rclcpp::shutdown();
-      return 0;
-  }
-
-  DATASET dataset = KITTI;
-
-  if(node->dataset_name == "kitti")
-      dataset = KITTI;
-  else if(node->dataset_name == "kitti360")
-      dataset = KITTI_360;
-  else if(node->dataset_name == "mulran")
-      dataset = MULRAN;
-  else if(node->dataset_name == "helipr")
-      dataset = HELIPR;
-  else if(node->dataset_name == "pcd")
-      dataset = PCD;
-  else
-      std::cerr << "Could not determine dataset name " << node->dataset_name << " defaulting to kitti!" << std::endl;
-  
-  std::ostringstream ss;
-  if(dataset == KITTI)
-      ss << node->dataset_path << "/sequences/" << node->sequence << "/velodyne/";
-  else if(dataset == KITTI_360){
-      ss << node->dataset_path << "/data_3d_raw/2013_05_28_drive_" << std::setw(4) << std::setfill('0') << node->sequence 
-          << "_sync/velodyne_points/data/";
-  }
-  else if(dataset == MULRAN){
-      ss << node->dataset_path << "/" << node->sequence << "/Ouster/";
-      lidar = OUSTER_64;
-  }
-  else if(dataset == HELIPR){
-      ss << node->dataset_path << "/" << node->sequence << "/LiDAR/" << node->sensor;
-      // for helipr we take the lidar model from the sequence
-      if(node->sensor == "Aeva")
-          lidar = AEVA;
-      else if(node->sensor == "Avia")
-          lidar = AVIA;
-      else if(node->sensor == "Ouster")
-          lidar = OUSTER_128;
-      else if(node->sensor == "Velodyne")
-          lidar = VELODYNE_32;
-      else{
-          std::cerr << "Could not determine lidar model " << node->sensor<< " -> defaulting to Ouster!" << std::endl;
-          lidar = OUSTER_128;
-      }
-  }
-  else if(dataset == PCD){
-      ss << node->dataset_path << "/" << node->sequence;
-      lidar = VELODYNE_128;
-  }
-
-  node->setLiDAR(lidar);
-  std::string path = ss.str();
-  std::vector<geometry_msgs::msg::Pose> poses;
-  std::cout << "Selected dataset type: " << node->dataset_name << std::endl;
-  std::cout << "Using point clouds from: " << path << std::endl;
-  std::cout << "Using poses from: " << node->poses_path << std::endl;
-
-  // read the stamps file for the MulRan dataset
-  std::vector<std::string> ouster_stamps, pose_stamps;
-  if(dataset == MULRAN){
-      // The MulRan ground truth poses come with timestamps, which are processed here
-      if(dataset == MULRAN){
-          std::cout << "Processing stamp file: " << node->poses_path << std::endl;
-          processMulRanStamps(node->poses_path, node->poses_delimiter[0], pose_stamps);
-          std::cout << "Processed " << pose_stamps.size() << " stamps" << std::endl;
-      }
-
-      std::ostringstream mulran_stamp_file;
-      mulran_stamp_file << node->dataset_path << "/" << node->sequence << "/" << "ouster_front_stamp.csv";
-      std::cout << "Processing stamp file: " << mulran_stamp_file.str() << std::endl;
-      processMulRanStamps(mulran_stamp_file.str(), node->poses_delimiter[0], ouster_stamps);
-      std::cout << "Processed " << ouster_stamps.size() << " stamps" << std::endl;
-  }
-  else if(dataset == HELIPR){
-      std::ostringstream helipr_stamp_file;
-      helipr_stamp_file << node->dataset_path << "/" << node->sequence << "/" << "stamp.csv";
-      std::cout << "Processing stamp file: " << helipr_stamp_file.str() << std::endl;
-      processHeliprStamps(helipr_stamp_file.str(), ',', node->sensor, ouster_stamps);
-      std::cout << "Processed " << ouster_stamps.size() << " stamps" << std::endl;
-  }
-  else if(dataset == PCD){ // Stamps are in the poses file
-      std::ostringstream helipr_stamp_file;
-      helipr_stamp_file << node->dataset_path << "/" << "stamp.csv";
-      std::cout << "Processing stamp file: " << helipr_stamp_file.str() << std::endl;
-      processHeliprStamps(helipr_stamp_file.str(), ',', node->sensor, ouster_stamps);
-      std::cout << "Processed " << ouster_stamps.size() << " stamps" << std::endl;
-  }
-  processPoses(dataset, node->poses_path, node->poses_delimiter[0], poses);
-  
-  if(dataset == MULRAN){// The MulRan ground truth poses must be matched with the corresponding clouds
-      poses = matchCloudPoses(ouster_stamps, pose_stamps, poses); // ensure one pose per cloud
-  }
-
-  // read first cloud asynchronosly
-  std::ostringstream cloud_file_name;
-  if(dataset == KITTI)
-        cloud_file_name << path << std::setw(6) << std::setfill('0') << 0 << ".bin";
-  else if(dataset == KITTI_360)
-        cloud_file_name << path << std::setw(10) << std::setfill('0') << 0 << ".bin";
-  else if(dataset == MULRAN || dataset == HELIPR)
-       cloud_file_name << path << "/" << ouster_stamps[0] << ".bin";
-  else if(dataset == PCD)
-       cloud_file_name << path << "/" << ouster_stamps[0] << ".pcd";
-       
-  auto cloud_msg_future = std::async(std::launch::async, &readNextCloud, dataset, cloud_file_name.str(), lidar, 128);
-
-  // wait for initialization of other nodes
-  while(node->current_cloud < 0 && node->eval_) 
-      executor->spin_some();
-
-  static float avg_frequency = 0;
-  static float avg_time = 0;
-  for(size_t i=0; i<poses.size(); ++i){
-      auto start = std::chrono::steady_clock::now();
-      executor->spin_some();
-      const auto current_time = node->now();
-
-      // Construct and set transforms
-      nav_msgs::msg::Odometry odom;
-      static nav_msgs::msg::Odometry lastOdom;
-      odom.header.stamp = current_time;
-      odom.header.frame_id = "odom";
-      const double x_last = lastOdom.pose.pose.position.x;
-      const double y_last = lastOdom.pose.pose.position.y;
-      odom.pose.pose = poses[i];
-      lastOdom = odom;
-      geometry_msgs::msg::TransformStamped t, t_map_odom;
-      const double odomTest_x = odom.pose.pose.position.x;
-      const double odomTest_y = odom.pose.pose.position.y;
-      t_map_odom.header.stamp = current_time;
-      t_map_odom.header.frame_id = "map";
-      t_map_odom.child_frame_id = "odom";
-      t_map_odom.transform.rotation.w = 1.0;
-      t.header.stamp = current_time;
-      t.header.frame_id = "odom";
-      t.child_frame_id = "base_link";
-      t.transform.translation.x = odom.pose.pose.position.x;
-      t.transform.translation.y = odom.pose.pose.position.y;
-      t.transform.translation.z = odom.pose.pose.position.z;
-      t.transform.rotation = odom.pose.pose.orientation;
-      node->setTransform(t);
-
-      // execute odom callback
-      node->odom_callback(std::make_shared<nav_msgs::msg::Odometry>(odom));
-
-
-      std::ostringstream ss;
-      sensor_msgs::msg::PointCloud2::SharedPtr cloud_msg;
-      cloud_msg_future.wait();
-      cloud_msg = cloud_msg_future.get();
-      cloud_msg->header.stamp = current_time;
-      cloud_msg->header.frame_id = "velodyne";
-
-      // asynchronosly read the next cloud 
-      if(i+1 < poses.size()){
-        if(dataset == KITTI)
-              ss << path << std::setw(6) << std::setfill('0') << i+1 << ".bin";
-        else if(dataset == KITTI_360)
-              ss << path << std::setw(10) << std::setfill('0') << i+1 << ".bin";
-        else if(dataset == MULRAN || dataset == HELIPR)
-             ss << path << "/" << ouster_stamps[i+1] << ".bin";
-        else if(dataset == PCD)
-             ss << path << "/" << ouster_stamps[i+1] << ".pcd";
-        cloud_msg_future = std::async(std::launch::async, &readNextCloud, dataset, ss.str(), lidar, 128);
-      }
-
-      // execute cloud callback
-      auto gg_start = std::chrono::steady_clock::now();
-      node->points_callback(cloud_msg);
-      auto gg_end = std::chrono::steady_clock::now();
-      std::chrono::duration<double> gg_elapsed_seconds = gg_end-gg_start;
-      const int gg_millis = gg_elapsed_seconds.count() * 1000;
-      node->tf_broadcaster_->sendTransform(t); // send last transform, so RViz can display the point cloud
-
-      if(i == 0)
-          continue;
-      // wait for the evaluation results
-      while(node->current_cloud <= i && node->eval_) // wait until the sent clouds are processed
-          executor->spin_some();
-
-      odom.pose.pose = poses[i-1];
-
-      auto end = std::chrono::steady_clock::now();
-      std::chrono::duration<double> elapsed_seconds = end-start;
-      const int milliseconds = elapsed_seconds.count() * 1000;
-      avg_frequency += (1000.0f/gg_millis - avg_frequency) / (i+1.0f); 
-      avg_time += (gg_millis - avg_time) / (i+1.0f); 
-      std::cout << "\x1b[1F \x1b[2K\033[1;32mCloud " << i << " of " << poses.size();
-      std::cout << std::setprecision(2) << std::fixed << ", GroundGrid mean runtime: " << avg_time << " ms (freq. " << 1000.0f/avg_time << " Hz)" << std::setprecision(6) << "\033[0m" << std::endl;
-
-      if(node->frame_rate_cap_ > 0 && 1000.0/node->frame_rate_cap_ - milliseconds > 0){
-          std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(std::round(1000.0/node->frame_rate_cap_ - milliseconds))));
-          // set avg_frequency to our frame rate cap
-          avg_frequency = std::min(avg_frequency, node->frame_rate_cap_);
-      }
-  }
-
-  // Wait for the processing of the last cloud 
-  while(node->current_cloud < poses.size() && node->eval_)
-      executor->spin_some();
-
-  std::cout << "\x1b[1F \x1b[2K\033[1;32mCloud " << poses.size() << " of " << poses.size();
-      std::cout << std::setprecision(2) << std::fixed << ", GroundGrid mean runtime: " << avg_time << " ms (freq. " << 1000.0f/avg_time << " Hz)" << std::setprecision(6) << "\033[0m" << std::endl;
-  
-  rclcpp::shutdown();
-  return 0;
+    rclcpp::init(argc, argv);
+    rclcpp::spin(std::make_shared<groundgrid::GroundGridNode>());
+    rclcpp::shutdown();
+    return 0;
 }

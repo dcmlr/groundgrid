@@ -1,16 +1,12 @@
 <?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
     <name>groundgrid</name>
     <version>0.0.1</version>
     <description>GroundGrid: LiDAR Point Cloud Segmentation and Terrain Estimation</description>
-
-    <maintainer email="n.steinke@fu-berlin.de">Autonomos-Labs, FU Berlin</maintainer>
+    <maintainer email="unitree@todo.todo">unitree</maintainer>
 
     <license>BSD</license>
-
-    <url type="website">https://www.autonomos-labs.de/</url>
-
-    <author email="n.steinkeg@fu-berlin.de">Autonomos-Labs, FU Berlin</author>
 
     <depend>std_msgs</depend>
     
@@ -21,8 +17,6 @@
 
     <build_depend>geometry_msgs</build_depend>
     <build_depend>sensor_msgs</build_depend>
-
-    <build_depend>velodyne_pointcloud</build_depend>
 
     <!-- grid_map stuff -->
     <depend>grid_map</depend>

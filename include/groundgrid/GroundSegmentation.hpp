@@ -100,7 +100,7 @@ namespace groundgrid {
   
 class GroundSegmentation {
   public:
-    typedef velodyne_pointcloud::PointXYZIR PCLPoint;
+    typedef pcl::PointXYZI PCLPoint;
 
     GroundSegmentation() : filter_chain_("grid_map::GridMap") {};
     void init(const size_t dimension, const float& resolution, const GroundGrid_Config& config = GroundGrid_Config(), const bool visualize_segmentation = false);
